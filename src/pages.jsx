@@ -3087,7 +3087,7 @@ function FinanceCenterScreen() {
         <div className="finance-offering-head"><div><h2>{cat}</h2><span>Enter cash quantities below</span></div><strong>{money(categoryTotal(cat))}</strong></div>
         {[['Notes',NOTE_ITEMS],['Coins',COIN_ITEMS]].flatMap(([grp,items])=>[<div className="finance-denom-group" key={grp+'-h'}>{grp}</div>,<div className="finance-denom-grid" key={grp}>{items.map(it=>{const k=dkey(it.d,it.coin);return <div className="finance-denom" key={k}>
       <div className="finance-denom-name">{denomLabel(it.d,it.coin)}</div>
-      <input className="finance-qty" aria-label={`${offeringLabel(cat)} ${denomLabel(it.d,it.coin)} quantity`} type="number" min="0" step="1" value={counts[`${cat}|${k}`]||''} onChange={e=>setQty(cat,k,e.target.value)} placeholder="0" />
+      <input className="finance-qty" aria-label={`${cat} ${denomLabel(it.d,it.coin)} quantity`} type="number" min="0" step="1" value={counts[`${cat}|${k}`]||''} onChange={e=>setQty(cat,k,e.target.value)} placeholder="0" />
           <div className="finance-denom-amount">{money(it.d*Number(counts[`${cat}|${k}`]||0))}</div>
         </div>;})}</div>])}
         <div className="finance-cash-total"><span>Cash total</span><b>{money(cashTotal(cat))}</b></div>
