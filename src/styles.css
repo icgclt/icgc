@@ -250,3 +250,5 @@ button.danger:disabled { opacity: .55; cursor: not-allowed; }
 .mpitem.hi{background:#eef4ff}
 .mpitem small{color:var(--muted)}
 .mpempty{padding:12px;color:var(--muted)}
+
+.finance-denom-group{margin:12px 0 2px;font-size:12px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;color:#52667b}

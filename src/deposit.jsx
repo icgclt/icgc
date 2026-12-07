@@ -4,7 +4,7 @@ import { useAuth, can } from './auth';
 import { uuid, today } from './utils';
 import {
   NOTES, num, r2, gh, esc, fmtDate, fmtDT, nowLocal, addDays, amountWords,
-  suggestNotes, countedFor, cashValue, computeSlip, nextWorkingDay, fmtLongDate,
+  suggestNotes, countedFor, cashValue, computeSlip, nextWorkingDay, fmtLongDate, coinLabel,
 } from './depositHelpers';
 
 const CHURCH = import.meta.env.VITE_CHURCH_NAME || 'ICGC Dominion Temple';
@@ -20,59 +20,71 @@ const StatusBadge = ({ status }) => (
 
 // ---------------------------------------------------------------- printing
 function printSlip(v) {
-  const rows = v.rows.map((r) => `<tr><td>GHS ${r.d}</td><td class="r">${r.total || ''}</td><td class="r">${r.total ? (r.amount).toFixed(2) : ''}</td></tr>`).join('');
-  const chq = v.cheques.map((c) => `<tr><td>${esc(c.no)}&nbsp;</td><td>${esc(c.bank)}</td><td class="r">${num(c.amount) ? num(c.amount).toFixed(2) : ''}</td></tr>`).join('');
-  const html = `<html><head><title>Deposit Slip ${esc(fmtDate(v.slipDate))}</title><style>
-  @page{size:A4;margin:14mm}
+  const split = (n) => { const p = Math.round(num(n) * 100); return p ? [String(Math.floor(p / 100)), String(p % 100).padStart(2, '0')] : ['', '']; };
+  const boxes = (str, n) => { const s = String(str || '').replace(/[^0-9A-Za-z]/g, ''); return Array.from({ length: Math.max(n, s.length) }, (_, i) => `<span class="bx">${esc(s[i] || '')}</span>`).join(''); };
+  const dd = fmtDate(v.slipDate).split('/');
+  const dateBoxes = `${boxes(dd[0], 2)}<span class="sl">/</span>${boxes(dd[1], 2)}<span class="sl">/</span>${boxes(dd[2], 4)}`;
+  const line = (label, value, extra = '') => `<div class="row"><div class="lab">${label}</div><div class="val ${extra}">${esc(value)}</div></div>`;
+  const amountCells = (amt) => { const [c, p] = split(amt); return `<td class="r">${c}</td><td class="r">${p}</td>`; };
+  const noteRows = v.rows.map((r) => `<tr><td>GH\u20B5 ${r.d} &nbsp;x &nbsp;<b>${r.total || ''}</b></td>${amountCells(r.total ? r.amount : 0)}</tr>`).join('');
+  const coinRows = v.coinRows.map((r) => `<tr><td>${esc(coinLabel(r.d))} &nbsp;x &nbsp;<b>${r.total || ''}</b></td>${amountCells(r.total ? r.amount : 0)}</tr>`).join('')
+    + (v.coinsLump > 0 ? `<tr><td>Coins (not itemised)</td>${amountCells(v.coinsLump)}</tr>` : '');
+  const html = `<html><head><title>Cash Deposit Form ${esc(fmtDate(v.slipDate))}</title><style>
+  @page{size:A4 landscape;margin:9mm}
   body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:12px;margin:0}
-  .slip{border:2px solid #111;padding:16px 20px;max-width:720px;margin:auto}
-  h1{text-align:center;margin:0;font-size:20px;letter-spacing:1px}
-  h2{text-align:center;margin:2px 0 4px;font-size:14px}
-  .sub{text-align:center;font-size:10px;color:#444;margin-bottom:10px}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;margin:6px 0}
-  .f{border-bottom:1px solid #111;padding:3px 0;min-height:16px}
-  .f b{font-weight:bold}
-  .full{grid-column:1/3}
-  table{width:100%;border-collapse:collapse;margin:8px 0}
-  th,td{border:1px solid #111;padding:4px 6px}
-  th{background:#eee;text-align:left}
-  .r{text-align:right}
-  .tot td{font-weight:bold;background:#f4f4f4}
-  .sig{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px;margin-top:34px}
-  .sig div{border-top:1px solid #111;padding-top:4px;font-size:11px;text-align:center}
-  .bank{border:1px dashed #555;padding:8px;margin-top:16px;font-size:11px}
-  .note{font-size:10px;color:#555;margin-top:8px}
-  .box{display:inline-block;width:11px;height:11px;border:1px solid #111;margin:0 3px -2px 8px;text-align:center;line-height:11px;font-size:10px}
-  </style></head><body><div class="slip">
-  <h1>${esc((v.bankName || 'BANK').toUpperCase())}</h1>
-  <h2>CASH / CHEQUE DEPOSIT SLIP</h2>
-  <div class="sub">${esc(CHURCH)}</div>
-  <div class="grid">
-    <div class="f"><b>Branch:</b> ${esc(v.branch)}</div>
-    <div class="f"><b>Date (DD/MM/YYYY):</b> ${esc(fmtDate(v.slipDate))}</div>
-    <div class="f"><b>Currency:</b> <span class="box">${v.currency === 'GHS' ? '&#10003;' : ''}</span>GHS <span class="box">${v.currency === 'USD' ? '&#10003;' : ''}</span>USD <span class="box">${v.currency === 'GBP' ? '&#10003;' : ''}</span>GBP <span class="box">${v.currency === 'EUR' ? '&#10003;' : ''}</span>EUR</div>
-    <div class="f"><b>Account type:</b> <span class="box">${v.accountType === 'Savings' ? '&#10003;' : ''}</span>Savings <span class="box">${v.accountType === 'Current' ? '&#10003;' : ''}</span>Current</div>
-    <div class="f full"><b>Account Number:</b> ${esc(v.accountNumber)}</div>
-    <div class="f full"><b>Account Name:</b> ${esc(v.accountName)}</div>
-    <div class="f full"><b>Depositor's Full Name:</b> ${esc(v.depositor)}</div>
-    <div class="f"><b>Phone Number:</b> ${esc(v.phone)}</div>
-    <div class="f"><b>ID Type &amp; Number:</b> ${esc(v.idno)}</div>
-    <div class="f full"><b>Purpose / Source of Funds:</b> ${esc(v.purpose)}</div>
-  </div>
-  <table><tr><th>Denomination</th><th class="r">No. of Notes</th><th class="r">Amount (GHS)</th></tr>
-  ${rows}
-  <tr><td>Coins</td><td class="r"></td><td class="r">${v.coinsAmount ? v.coinsAmount.toFixed(2) : ''}</td></tr>
-  <tr class="tot"><td colspan="2">TOTAL CASH</td><td class="r">${v.totalCash.toFixed(2)}</td></tr></table>
-  <b>CHEQUE DETAILS (if applicable)</b>
-  <table><tr><th>Cheque No.</th><th>Drawer's Bank</th><th class="r">Amount</th></tr>${chq}
-  <tr class="tot"><td colspan="2">TOTAL CHEQUES (GHS):</td><td class="r">${v.chequeTotal ? v.chequeTotal.toFixed(2) : ''}</td></tr></table>
-  <div class="f"><b>TOTAL DEPOSIT (GHS) in figures:</b> ${v.totalDeposit.toFixed(2)}</div>
-  <div class="f"><b>Amount in words:</b> ${esc(amountWords(v.totalDeposit))}</div>
-  <div class="sig"><div>Depositor's Signature</div><div>Teller's Signature / Stamp</div><div>Date &amp; Time</div></div>
-  <div class="bank"><b>FOR BANK USE ONLY:</b><br><br>Transaction Ref: ____________________ &nbsp;&nbsp; Verified by: ____________________</div>
-  <div class="note">Prepared from the weekly offering report of ${esc(fmtDate(v.reportDate))} (Week ${esc(v.weekNo)}).${v.withdraw ? ` Includes ${esc(gh(v.withdraw))} withdrawn from Mobile Money / online payments.` : ''}</div>
+  .form{max-width:1060px;margin:auto}
+  .top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:6px}
+  .ttl{font-size:22px;font-weight:bold}
+  .cols{display:grid;grid-template-columns:1.2fr 1fr;gap:18px}
+  .row{display:flex;align-items:center;gap:8px;margin:5px 0}
+  .lab{width:104px;font-size:13px;line-height:1.15}
+  .val{flex:1;border:1px solid #111;min-height:22px;padding:2px 6px}
+  .val.tall{min-height:44px}
+  .bx{display:inline-block;width:16px;height:21px;border:1px solid #111;margin-right:-1px;text-align:center;line-height:21px;font-size:12px;vertical-align:middle}
+  .sl{display:inline-block;width:10px;text-align:center}
+  .small{font-size:11px;margin:6px 0}
+  .stamp{border:1px solid #111;height:70px;margin-top:6px;padding:4px 6px;font-weight:bold}
+  .notes{font-size:10px;margin-top:6px;line-height:1.35}
+  table{width:100%;border-collapse:collapse}
+  th,td{border:1px solid #111;padding:3px 6px;font-size:12px}
+  th{text-align:center}
+  td.r{text-align:right;width:20%}
+  .sub td{font-weight:bold;background:#f1f1f1}
+  .tot td{font-weight:bold;font-size:13px}
+  .chq{font-size:11px;margin-top:6px}
+  </style></head><body><div class="form">
+  <div class="top"><div class="ttl">Cash Deposit Form</div><div><b>Date</b> &nbsp;${dateBoxes}</div></div>
+  <div class="cols"><div>
+    ${line('Branch', v.branch)}
+    ${line('Account Name', v.accountName)}
+    <div class="row"><div class="lab">Account No.</div><div>${boxes(v.accountNumber, 16)}</div></div>
+    <div class="small">Please ensure that the above information is correct, as the Bank will not be liable for any errors caused by incorrect information provided by you.</div>
+    ${line('Paid in by', v.depositor)}
+    ${line('Address', v.address)}
+    ${line('Telephone No.', v.phone)}
+    ${line('Reg. No. (Students only)', v.regNo)}
+    <div class="small">Complete this section if you are not an Account holder</div>
+    ${line('Type of ID', v.idType)}
+    ${line('ID Number', v.idno)}
+    ${line('Occupation', v.occupation)}
+    ${line('Nationality', v.nationality)}
+    ${line('Amount in words', amountWords(v.totalCash), 'tall')}
+    <div class="stamp">Cashier's Stamp &amp; Signature</div>
+    <div class="notes"><b>NOTE:</b> The Bank will accept no liability whatsoever for funds handed to accredited members of staff of the Bank outside the banking hours or outside the Bank's premises unless specific arrangements have been contracted for and are in force.<br>1. This deposit slip is only valid when stamped and signed by an authorised official.<br>2. Any material alteration on the duplicate is invalid unless it bears the full signature of an authorised official.</div>
+  </div><div>
+    <table>
+      <tr><th rowspan="2">Denomination</th><th colspan="2">Amount</th></tr>
+      <tr><th>GH\u20B5</th><th>Gp</th></tr>
+      <tr class="sub"><td colspan="3">Notes</td></tr>
+      ${noteRows}
+      <tr class="sub"><td colspan="3">Coins</td></tr>
+      ${coinRows}
+      <tr class="tot"><td>Total GH\u20B5</td>${amountCells(v.totalCash)}</tr>
+    </table>
+    ${v.chequeTotal > 0 ? `<div class="chq">Cheques of GH\u20B5 ${v.chequeTotal.toFixed(2)} are being deposited separately and are not included in the total above.</div>` : ''}
+  </div></div>
   </div><script>window.onload=function(){window.print();}</script></body></html>`;
-  const w = window.open('', '_blank', 'width=860,height=1000');
+  const w = window.open('', '_blank', 'width=1100,height=800');
   if (w) { w.opener = null; w.document.write(html); w.document.close(); } else alert('Please allow pop-ups for this site to print the slip.');
 }
 
@@ -119,7 +131,7 @@ export function DepositSlip() {
     rid, data.finance_weekly_cash_counts, data.finance_weekday_collections, data.finance_weekday_cash_counts, data.finance_weekly_momo, data.finance_weekday_momo,
   ]);
 
-  const blankForm = () => ({ extra: {}, extraCoins: '', withdrawOverride: '', includeOnline: true, onlineFrom: '', onlineTo: '', cheques: blankCheques(), depositor: '', phone: '', idno: '', purpose: '', slipDate: today() });
+  const blankForm = () => ({ extra: {}, extraCoins: '', withdrawOverride: '', includeOnline: true, onlineFrom: '', onlineTo: '', cheques: blankCheques(), depositor: '', phone: '', idno: '', purpose: '', slipDate: today(), address: '', regNo: '', idType: '', occupation: '', nationality: '' });
   const [form, setForm] = useState(blankForm());
   const [baseline, setBaseline] = useState('');
   const loadKey = `${rid}|${deposit?.id || ''}|${deposit?.updated_at || ''}|${deposit ? '' : settings?.updated_at || ''}`;
@@ -134,6 +146,7 @@ export function DepositSlip() {
         cheques: s.cheques?.length ? s.cheques : blankCheques(),
         depositor: deposit.depositor_name || '', phone: deposit.depositor_phone || '', idno: deposit.depositor_id || '',
         purpose: deposit.purpose || '', slipDate: deposit.slip_date || today(),
+        address: s.address || '', regNo: s.regNo || '', idType: s.idType || '', occupation: s.occupation || '', nationality: s.nationality || '',
       };
     } else {
       f = {
@@ -168,7 +181,8 @@ export function DepositSlip() {
     accountNumber: bView?.account_number ?? settings?.account_number ?? '', accountName: bView?.account_name ?? settings?.account_name ?? '',
     accountType: bView?.account_type ?? settings?.account_type ?? '', currency: bView?.currency ?? settings?.currency ?? 'GHS',
     depositor: form.depositor, phone: form.phone, idno: form.idno, purpose: form.purpose, slipDate: form.slipDate,
-    rows: calc.rows, coinsAmount: calc.coinsAmount, totalCash: calc.totalCash, cheques: form.cheques, chequeTotal: calc.chequeTotal,
+    address: form.address, regNo: form.regNo, idType: form.idType, occupation: form.occupation, nationality: form.nationality,
+    rows: calc.rows, coinRows: calc.coinRows, coinsLump: calc.coinsLump, coinsAmount: calc.coinsAmount, totalCash: calc.totalCash, cheques: form.cheques, chequeTotal: calc.chequeTotal,
     totalDeposit: calc.totalDeposit, withdraw: calc.withdraw, reportDate: report?.date, weekNo: report?.week_no,
   };
 
@@ -184,7 +198,8 @@ export function DepositSlip() {
     const slip = {
       extra: form.extra, extraCoins: form.extraCoins, withdrawOverride: form.withdrawOverride, includeOnline: form.includeOnline,
       onlineFrom: form.onlineFrom, onlineTo: form.onlineTo, cheques: form.cheques,
-      counted: { notes: live.notes, coinAmt: live.coinAmt, coinPieces: live.coinPieces }, momoTotal: live.momo, onlineTotal: onlineLive, withdraw: calc.withdraw,
+      address: form.address, regNo: form.regNo, idType: form.idType, occupation: form.occupation, nationality: form.nationality,
+      counted: { notes: live.notes, coins: live.coins, coinAmt: live.coinAmt, coinPieces: live.coinPieces }, momoTotal: live.momo, onlineTotal: onlineLive, withdraw: calc.withdraw,
     };
     save('offering_deposits', {
       ...(deposit || {}), id: deposit?.id || uuid(), report_id: report.id, report_date: report.date, week_no: report.week_no,
@@ -324,12 +339,17 @@ export function DepositSlip() {
                 <td style={{ textAlign: 'right' }}><input type="number" min="0" style={{ width: 90, textAlign: 'right' }} value={form.extra?.[r.d] ?? ''} onChange={(e) => setExtra(r.d, e.target.value)} /></td>
                 <td style={{ textAlign: 'right' }}><b>{r.total || ''}</b></td><td style={{ textAlign: 'right' }}>{r.total ? r.amount.toFixed(2) : ''}</td>
               </tr>)}
-              <tr><td>Coins</td><td style={{ textAlign: 'right' }}>{counted.coinAmt ? counted.coinAmt.toFixed(2) : ''}</td>
+              {calc.coinRows.map((r) => <tr key={'c' + r.d}>
+                <td>Coins · {coinLabel(r.d)}</td><td style={{ textAlign: 'right' }}>{r.counted || ''}</td><td></td>
+                <td style={{ textAlign: 'right' }}><b>{r.total || ''}</b></td><td style={{ textAlign: 'right' }}>{r.total ? r.amount.toFixed(2) : ''}</td>
+              </tr>)}
+              {calc.coinsLump > 0 && <tr><td>Coins (counted before coins were itemised)</td><td style={{ textAlign: 'right' }}>{calc.coinsLump.toFixed(2)}</td><td></td><td></td><td style={{ textAlign: 'right' }}>{calc.coinsLump.toFixed(2)}</td></tr>}
+              <tr><td>Extra coins from Mobile Money / online (under GHS 1)</td><td></td>
                 <td style={{ textAlign: 'right' }}><input type="number" min="0" step="0.01" style={{ width: 90, textAlign: 'right' }} value={form.extraCoins} onChange={(e) => set({ extraCoins: e.target.value })} /></td>
-                <td></td><td style={{ textAlign: 'right' }}>{calc.coinsAmount ? calc.coinsAmount.toFixed(2) : ''}</td></tr>
+                <td></td><td></td></tr>
               <tr><td colSpan={4}><b>TOTAL CASH</b></td><td style={{ textAlign: 'right' }}><b>{calc.totalCash.toFixed(2)}</b></td></tr>
             </tbody></table></div>
-          <p className="muted sm">Counted notes come straight from the weekly report (Sunday offerings and weekday collections together), in the same denominations.</p>
+          <p className="muted sm">Counted notes and coins come straight from the weekly report (Sunday offerings and weekday collections together), in the same denominations.</p>
         </div>
 
         <div className="panel">
@@ -339,9 +359,14 @@ export function DepositSlip() {
           </tbody></table></div>
           <div className="formgrid">
             <div><label>Slip date</label><input type="date" value={form.slipDate} onChange={(e) => set({ slipDate: e.target.value })} /></div>
-            <div><label>Depositor's full name</label><input value={form.depositor} onChange={(e) => set({ depositor: e.target.value })} /></div>
-            <div><label>Phone number</label><input value={form.phone} onChange={(e) => set({ phone: e.target.value })} /></div>
-            <div><label>ID type &amp; number</label><input value={form.idno} onChange={(e) => set({ idno: e.target.value })} /></div>
+            <div><label>Paid in by (depositor's full name)</label><input value={form.depositor} onChange={(e) => set({ depositor: e.target.value })} /></div>
+            <div><label>Address</label><input value={form.address} onChange={(e) => set({ address: e.target.value })} /></div>
+            <div><label>Telephone no.</label><input value={form.phone} onChange={(e) => set({ phone: e.target.value })} /></div>
+            <div><label>Reg. no. (students only)</label><input value={form.regNo} onChange={(e) => set({ regNo: e.target.value })} /></div>
+            <div><label>Type of ID</label><input value={form.idType} onChange={(e) => set({ idType: e.target.value })} placeholder="e.g. Ghana Card" /></div>
+            <div><label>ID number</label><input value={form.idno} onChange={(e) => set({ idno: e.target.value })} /></div>
+            <div><label>Occupation</label><input value={form.occupation} onChange={(e) => set({ occupation: e.target.value })} /></div>
+            <div><label>Nationality</label><input value={form.nationality} onChange={(e) => set({ nationality: e.target.value })} /></div>
             <div style={{ gridColumn: '1 / -1' }}><label>Purpose / source of funds</label><input value={form.purpose} onChange={(e) => set({ purpose: e.target.value })} /></div>
           </div>
           <p><b>TOTAL DEPOSIT:</b> {gh(calc.totalDeposit)}<br /><span className="muted">{amountWords(calc.totalDeposit)}</span></p>

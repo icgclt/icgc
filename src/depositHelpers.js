@@ -1,6 +1,9 @@
 // Pure helpers for the Deposit Slip feature (no React, so they can be unit-tested).
 export const NOTES = [200, 100, 50, 20, 10, 5, 2, 1];
 export const COIN_VALUES = [0.5, 0.2, 0.1];
+// Coins as listed on the bank's deposit form (GHS 2 and 1 coins, then pesewas).
+export const COIN_DENOMS = [2, 1, 0.5, 0.2, 0.1, 0.05, 0.01];
+export const coinLabel = (d) => (d >= 1 ? `GH\u20B5 ${d}` : `${Math.round(d * 100)} Gp`);
 
 export const num = (v) => Number(v) || 0;
 export const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
@@ -69,17 +72,21 @@ export function countedFor(reportId, data) {
   const notes = {};
   NOTES.forEach((d) => { notes[d] = 0; });
   let coinAmt = 0, coinPieces = 0, momo = 0;
-  const add = (den, qty) => {
+  const coins = {};
+  COIN_DENOMS.forEach((d) => { coins[d] = 0; });
+  const add = (den, qty, isCoin) => {
     const d = Number(den), q = num(qty);
-    if (NOTES.includes(d)) notes[d] += q; else { coinAmt += d * q; coinPieces += q; }
+    const coin = !!isCoin || d < 1; // GHS 2 / 1 coins are stored with is_coin = true; anything under GHS 1 is always a coin
+    if (!coin && NOTES.includes(d)) notes[d] += q;
+    else { coinAmt += d * q; coinPieces += q; if (coins[d] !== undefined) coins[d] += q; }
   };
-  (data.finance_weekly_cash_counts || []).filter((x) => x.report_id === reportId).forEach((x) => add(x.denomination, x.quantity));
+  (data.finance_weekly_cash_counts || []).filter((x) => x.report_id === reportId).forEach((x) => add(x.denomination, x.quantity, x.is_coin));
   const cols = (data.finance_weekday_collections || []).filter((x) => x.report_id === reportId);
   const ids = new Set(cols.map((x) => x.id));
-  (data.finance_weekday_cash_counts || []).filter((x) => ids.has(x.collection_id)).forEach((x) => add(x.denomination, x.quantity));
+  (data.finance_weekday_cash_counts || []).filter((x) => ids.has(x.collection_id)).forEach((x) => add(x.denomination, x.quantity, x.is_coin));
   (data.finance_weekly_momo || []).filter((x) => x.report_id === reportId).forEach((x) => { momo += num(x.amount); });
   (data.finance_weekday_momo || []).filter((x) => ids.has(x.collection_id)).forEach((x) => { momo += num(x.amount); });
-  return { notes, coinAmt: r2(coinAmt), coinPieces, momo: r2(momo) };
+  return { notes, coins, coinAmt: r2(coinAmt), coinPieces, momo: r2(momo) };
 }
 
 export function cashValue(counted) {
@@ -99,11 +106,18 @@ export function computeSlip({ counted, momoTotal, onlineTotal, form }) {
   const extraCoins = r2(form.extraCoins);
   const extraAlloc = r2(NOTES.reduce((s, d) => s + d * num(form.extra?.[d]), 0) + extraCoins);
   const coinsAmount = r2(num(counted.coinAmt) + extraCoins);
+  // Coin-by-coin breakdown for the bank form: counted coins, plus the extra coins (under GHS 1) shared out in 50/20/10/5/1 pesewas.
+  const coinQty = {};
+  COIN_DENOMS.forEach((d) => { coinQty[d] = num(counted.coins?.[d]); });
+  let remP = Math.round(extraCoins * 100);
+  [0.5, 0.2, 0.1, 0.05, 0.01].forEach((d) => { const c = Math.round(d * 100); const q = Math.floor(remP / c); if (q > 0) { coinQty[d] += q; remP -= q * c; } });
+  const coinRows = COIN_DENOMS.map((d) => ({ d, counted: num(counted.coins?.[d]), total: coinQty[d], amount: r2(d * coinQty[d]) }));
+  const coinsLump = counted.coins ? 0 : num(counted.coinAmt); // slips saved before coins were itemised
   const totalCash = r2(rows.reduce((s, r) => s + r.amount, 0) + coinsAmount);
   const chequeTotal = r2((form.cheques || []).reduce((s, c) => s + num(c.amount), 0));
   const totalDeposit = r2(totalCash + chequeTotal);
   const unallocated = r2(withdraw - extraAlloc);
-  return { withdraw, rows, extraCoins, extraAlloc, coinsAmount, totalCash, chequeTotal, totalDeposit, unallocated, balanced: Math.abs(unallocated) < 0.005 };
+  return { withdraw, rows, coinRows, coinsLump, extraCoins, extraAlloc, coinsAmount, totalCash, chequeTotal, totalDeposit, unallocated, balanced: Math.abs(unallocated) < 0.005 };
 }
 
 // The next working day after a date (skips Saturdays, Sundays and the listed holidays). Mirrors the database function.

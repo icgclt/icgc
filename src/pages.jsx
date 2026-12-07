@@ -2620,6 +2620,8 @@ export function QuickAttendanceList({ mode = 'member', memberType = '', title = 
   const [eventChoice, setEventChoice] = useState('');
   const [selected, setSelected] = useState(new Set());
   const [msg, setMsg] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const [grouped, setGrouped] = useState(false);
   const selectionDirty = useRef(false);
   const currentKey = `${mode}|${memberType}|${attendanceDate}|${service}`;
   const lastLoadedKey = useRef('');
@@ -2690,12 +2692,36 @@ export function QuickAttendanceList({ mode = 'member', memberType = '', title = 
     if (!selectionDirty.current) setSelected(new Set(presentMap.keys()));
   }, [data.attendance]);
 
+  // How many times each person has been marked Present (all dates). The most regular attendees come first, and people with
+  // no attendance history stay off the list (they still show up when you search, or when you tick "Show people with no attendance history").
+  const presentTimes = useMemo(() => {
+    const byId = new Map(), byName = new Map();
+    const memberToChild = new Map((data.children || []).filter(c => c.member_id).map(c => [c.member_id, c.id]));
+    const childToMember = new Map((data.children || []).filter(c => c.member_id).map(c => [c.id, c.member_id]));
+    (data.attendance || []).forEach(a => {
+      if (a.status !== 'Present') return;
+      const id = mode === 'child' ? (a.child_id || memberToChild.get(a.member_id)) : (a.member_id || childToMember.get(a.child_id));
+      if (id) byId.set(id, (byId.get(id) || 0) + 1);
+      else { const k = looseNameKey(a.person_name); if (k) byName.set(k, (byName.get(k) || 0) + 1); }
+    });
+    return (x) => (byId.get(x.id) || 0) + (byName.get(looseNameKey(x.name)) || 0);
+  }, [data.attendance, data.children, mode]);
+
+  const ranked = useMemo(() => roster
+    .map(x => ({ x, n: presentTimes(x) }))
+    .sort((a, b) => (b.n - a.n) || (mode === 'child' ? String(a.x.name || '').localeCompare(String(b.x.name || '')) : memberIdCompare(a.x, b.x))), [roster, presentTimes, mode]);
+  const timesById = useMemo(() => new Map(ranked.map(({ x, n }) => [x.id, n])), [ranked]);
+
   const shown = useMemo(() => {
     const term = q.trim().toLowerCase();
-    return roster.filter(x => !term || (mode === 'child'
-      ? `${x.name || ''} ${x.guardian_name || ''} ${x.guardian_phone || ''} ${x.attendance_group || ''}`.toLowerCase().includes(term)
-      : `${x.name || ''} ${x.member_code || ''} ${x.phone || ''} ${x.grp || ''}`.toLowerCase().includes(term)));
-  }, [roster, q, mode]);
+    return ranked.filter(({ x, n }) => {
+      if (term) return mode === 'child'
+        ? `${x.name || ''} ${x.guardian_name || ''} ${x.guardian_phone || ''} ${x.attendance_group || ''}`.toLowerCase().includes(term)
+        : `${x.name || ''} ${x.member_code || ''} ${x.phone || ''} ${x.grp || ''}`.toLowerCase().includes(term);
+      return showAll || n > 0 || selected.has(x.id) || presentMap.has(x.id);
+    }).map(({ x }) => x);
+  }, [ranked, q, mode, showAll, selected, presentMap]);
+  const hiddenCount = ranked.filter(({ x, n }) => n === 0 && !selected.has(x.id) && !presentMap.has(x.id)).length;
 
   const memberPhotoMap = useMemo(() => {
     const map = new Map();
@@ -2704,13 +2730,14 @@ export function QuickAttendanceList({ mode = 'member', memberType = '', title = 
   }, [data.members]);
 
   const groups = useMemo(() => {
+    if (!grouped) return shown.length ? [[mode === 'child' ? 'All children' : 'Everyone', shown]] : [];
     const out = {};
     shown.forEach(x => {
       const g = mode === 'child' ? (x.attendance_group || 'UNASSIGNED') : (x.grp || 'UNASSIGNED');
       (out[g] ||= []).push(x);
     });
     return Object.entries(out).sort((a,b) => a[0].localeCompare(b[0]));
-  }, [shown, mode]);
+  }, [shown, mode, grouped]);
 
   const toggle = (id) => {
     selectionDirty.current = true;
@@ -2772,7 +2799,7 @@ export function QuickAttendanceList({ mode = 'member', memberType = '', title = 
   const day = dayName(attendanceDate);
 
   return <>
-    <div className="top"><div><h1>{title}</h1><div className="muted">Tick the checkbox beside each person who is present, grouped by {mode === 'child' ? 'Children Group / Class' : 'Group / Cell'}.</div></div></div>
+    <div className="top"><div><h1>{title}</h1><div className="muted">Tick the checkbox beside each person who is present. The most regular attendees come first; people with no attendance history are hidden (search for them, or tick “Show people with no attendance history”).</div></div></div>
     <div className="panel">
       <div className="toolbar quick-attendance-toolbar" style={{display:'grid',gridTemplateColumns:'minmax(180px,1.25fr) 150px 105px minmax(220px,2fr) auto',gap:8,alignItems:'end'}}>
         <div className="fld"><small>Event / Service</small><select value={eventChoice || `service:${service}`} onChange={e=>chooseEvent(e.target.value)}>
@@ -2786,8 +2813,13 @@ export function QuickAttendanceList({ mode = 'member', memberType = '', title = 
         <div className="fld"><small>{mode === 'child' ? 'Search child, parent, phone or class' : 'Search name, Member ID, phone or group'}</small><input placeholder={mode === 'child' ? 'Search child, parent, phone or class' : 'Search name, Member ID, phone or group'} value={q} onChange={e=>setQ(e.target.value)} /></div>
         <button className="primary" onClick={saveAttendance}>Save Attendance</button>
       </div>
+      <div className="btnrow" style={{ margin: '8px 0', gap: 18, flexWrap: 'wrap', alignItems: 'center' }}>
+        <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}><input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show people with no attendance history{!showAll && hiddenCount ? ` (${hiddenCount} hidden)` : ''}</label>
+        <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}><input type="checkbox" checked={grouped} onChange={e => setGrouped(e.target.checked)} /> Group by {mode === 'child' ? 'class' : 'group / cell'}</label>
+        <small className="muted">Sorted by times present, most first.</small>
+      </div>
       {msg && <p className="muted">{msg}</p>}
-      {!groups.length && <div className="empty">No active people found.</div>}
+      {!groups.length && <div className="empty">{!q.trim() && !showAll && roster.length ? 'Nobody has an attendance history yet. Tick “Show people with no attendance history” to see everyone, or search for a name.' : 'No active people found.'}</div>}
       <div className="quick-groups">
         {groups.map(([group, items]) => <div className="quick-group" key={group}>
           <div className="quick-group-head"><div><h3>{group}</h3><small>{items.length} people · {items.filter(x=>selected.has(x.id)).length} present</small></div><div><button className="secondary sm" onClick={()=>setGroup(items,true)}>All Present</button><button className="secondary sm" onClick={()=>setGroup(items,false)}>Clear</button></div></div>
@@ -2797,10 +2829,11 @@ export function QuickAttendanceList({ mode = 'member', memberType = '', title = 
               const alreadyToday = dailyAttendanceMap.get(x.id);
               const editableHere = presentMap.get(x.id);
               const blocked = !!alreadyToday && !editableHere;
+              const times = timesById.get(x.id) || 0;
               return <label className={`quick-check-row${blocked ? ' attendance-blocked' : ''}`} key={x.id} title={blocked ? `Already marked today (${alreadyToday.service || 'attendance'})` : ''}>
                 <input type="checkbox" checked={selected.has(x.id)} disabled={blocked} onChange={()=>toggle(x.id)} />
                 <span className="quick-check-photo"><StoragePhoto path={photoPath} size={28} alt={`${x.name || 'Person'} photo`} /></span>
-                <span className="quick-check-info"><b>{x.name}</b><small>{mode === 'child' ? `${x.guardian_name || 'No guardian'}${x.guardian_phone ? ` · ${x.guardian_phone}` : ''}` : `${x.member_code || 'No ID'}${x.phone ? ` · ${x.phone}` : ''}`}{blocked ? ' · Already marked today' : ''}</small></span>
+                <span className="quick-check-info"><b>{x.name}</b><small>{mode === 'child' ? `${x.guardian_name || 'No guardian'}${x.guardian_phone ? ` · ${x.guardian_phone}` : ''}` : `${x.member_code || 'No ID'}${x.phone ? ` · ${x.phone}` : ''}`}{times ? ` · present ${times}×` : ''}{blocked ? ' · Already marked today' : ''}</small></span>
               </label>;
             })}
           </div>
@@ -2861,11 +2894,19 @@ export function FinanceCenter() {
 function FinanceCenterScreen() {
   const { data, save, remove } = useData();
   const { role, profile, hasPermission } = useAuth();
-  const canReviewFinance = hasPermission('finance_reviewer.approve') && role !== 'super_admin';
+  // Admins and the Super Admin manage the Finance tab (prepare, edit, submit, withdraw). Approving stays with the
+  // Finance Reviewer, because the database only accepts approval from that role.
+  const isAdminRole = role === 'admin' || role === 'super_admin';
+  const canReviewFinance = hasPermission('finance_reviewer.approve') && !isAdminRole;
   const isPastor = role === 'pastor';
   const canPrepareFinance = hasPermission('finance.manage') && !isPastor && !canReviewFinance;
 
-  const DENOMS = [200,100,50,20,10,5,2,1,0.5,0.2,0.1];
+  const NOTE_ITEMS = [200,100,50,20,10,5,2,1].map(d=>({d,coin:false}));
+  const COIN_ITEMS = [2,1,0.5,0.2,0.1,0.05,0.01].map(d=>({d,coin:true}));
+  const DENOM_ITEMS = [...NOTE_ITEMS,...COIN_ITEMS];
+  // Row key inside the entry forms. Coins under GH₵1 keep their plain value ("0.5"); the GH₵2 / GH₵1 coins get a "c" so they stay apart from the notes.
+  const dkey = (d,coin) => (coin && d>=1) ? `${d}c` : String(d);
+  const denomLabel = (d,coin) => d>=1 ? `GH₵ ${d}${coin?' coin':''}` : `${Math.round(d*100)} Gp`;
   const CATS = OFFERING_CATEGORIES;
   const STANDARD_CATS = CATS.filter(c=>c!=='Weekday Offering');
   const [tab,setTab] = useState('weekly');
@@ -2901,14 +2942,14 @@ function FinanceCenterScreen() {
     const r = reports.find(x => x.date === date && Number(x.week_no) === Number(weekNo)) || reports.find(x => x.date === date);
     const rid=r?.id || '';
     setReport(r || null); setReportId(rid); setNotes(r?.notes || ''); setCheckedBy(r?.checked_by_name || ''); setApprovedBy(r?.approved_by_name || ''); setStatus(r?.status || 'Draft');
-    const c={}; cashRows.filter(x=>x.report_id===rid && x.category!=='Weekday Offering').forEach(x=>{ c[`${x.category}|${x.denomination}`]=Number(x.quantity||0); });
+    const c={}; cashRows.filter(x=>x.report_id===rid && x.category!=='Weekday Offering').forEach(x=>{ c[`${x.category}|${dkey(Number(x.denomination),x.is_coin)}`]=Number(x.quantity||0); });
     const m={}; const rr={}; const pp={}; momoRows.filter(x=>x.report_id===rid && x.category!=='Weekday Offering').forEach(x=>{m[x.category]=Number(x.amount||0); rr[x.category]=x.reference||''; pp[x.category]=x.provider||'';});
     setCounts(c); setMomo(m); setRefs(rr); setProvider(pp);
 
     const loaded=weekdayRows.filter(x=>x.report_id===rid).sort((a,b)=>String(a.collection_date).localeCompare(String(b.collection_date)) || String(a.created_at||'').localeCompare(String(b.created_at||'')));
     setWeekdayEntries(loaded.map(x=>{
       const wc={};
-      weekdayCashRows.filter(y=>y.collection_id===x.id).forEach(y=>{wc[String(y.denomination)]=Number(y.quantity||0);});
+      weekdayCashRows.filter(y=>y.collection_id===x.id).forEach(y=>{wc[dkey(Number(y.denomination),y.is_coin)]=Number(y.quantity||0);});
       const wm=weekdayMomoRows.find(y=>y.collection_id===x.id);
       return {id:x.id,collection_date:x.collection_date||date,notes:x.notes||'',counts:wc,momo:wm?.amount!=null?Number(wm.amount):'',provider:wm?.provider||'',reference:wm?.reference||''};
     }));
@@ -2918,10 +2959,10 @@ function FinanceCenterScreen() {
   useEffect(()=>{ if(!autoOpened.current && canReviewFinance && awaitingReview.length){ autoOpened.current=true; if(!reports.some(r=>r.date===date && r.status==='Submitted')) setDate(awaitingReview[0].date); } },[awaitingReview.length,canReviewFinance]);
   useEffect(()=>{ if(tab==='weekly') loadReport(); },[date,weekNo,reports.length,cashRows.length,momoRows.length,weekdayRows.length,weekdayCashRows.length,weekdayMomoRows.length,tab]);
 
-  const cashTotal = (cat) => DENOMS.reduce((s,d)=>s + d*Number(counts[`${cat}|${d}`]||0),0);
+  const cashTotal = (cat) => DENOM_ITEMS.reduce((s,it)=>s + it.d*Number(counts[`${cat}|${dkey(it.d,it.coin)}`]||0),0);
   const momoTotal = (cat) => Number(momo[cat]||0);
   const categoryTotal = (cat) => cashTotal(cat)+momoTotal(cat);
-  const weekdayCashTotal = (entry) => DENOMS.reduce((s,d)=>s + d*Number(entry.counts?.[String(d)]||0),0);
+  const weekdayCashTotal = (entry) => DENOM_ITEMS.reduce((s,it)=>s + it.d*Number(entry.counts?.[dkey(it.d,it.coin)]||0),0);
   const weekdayMomoTotal = (entry) => Number(entry.momo||0);
   const weekdayEntryTotal = (entry) => weekdayCashTotal(entry)+weekdayMomoTotal(entry);
   const weekdayTotal = weekdayEntries.reduce((s,e)=>s+weekdayEntryTotal(e),0);
@@ -2971,7 +3012,7 @@ function FinanceCenterScreen() {
     save('finance_weekly_reports',stagingRow); setReportId(id); setReport(row);
 
     const existingCash=cashRows.filter(x=>x.report_id===id); const existingStandardCash=existingCash.filter(x=>x.category!=='Weekday Offering');
-    STANDARD_CATS.forEach(cat=>DENOMS.forEach(d=>{ const qty=Number(counts[`${cat}|${d}`]||0); const old=existingStandardCash.find(x=>x.category===cat && Number(x.denomination)===Number(d)); if(qty>0){const rid=old?.id||uuid();save('finance_weekly_cash_counts',{id:rid,report_id:id,category:cat,denomination:d,quantity:qty});} else if(old) remove('finance_weekly_cash_counts',old.id); }));
+    STANDARD_CATS.forEach(cat=>DENOM_ITEMS.forEach(({d,coin})=>{ const qty=Number(counts[`${cat}|${dkey(d,coin)}`]||0); const old=existingStandardCash.find(x=>x.category===cat && Number(x.denomination)===Number(d) && (d<1 || !!x.is_coin===coin)); if(qty>0){const rid=old?.id||uuid();save('finance_weekly_cash_counts',{id:rid,report_id:id,category:cat,denomination:d,is_coin:coin,quantity:qty});} else if(old) remove('finance_weekly_cash_counts',old.id); }));
     existingCash.filter(x=>x.category==='Weekday Offering').forEach(x=>remove('finance_weekly_cash_counts',x.id));
 
     const existingMomo=momoRows.filter(x=>x.report_id===id); const existingStandardMomo=existingMomo.filter(x=>x.category!=='Weekday Offering');
@@ -2987,7 +3028,7 @@ function FinanceCenterScreen() {
     weekdayEntries.forEach(entry=>{
       save('finance_weekday_collections',{id:entry.id,report_id:id,collection_date:entry.collection_date||date,notes:entry.notes||''});
       const oldCash=weekdayCashRows.filter(x=>x.collection_id===entry.id);
-      DENOMS.forEach(d=>{const qty=Number(entry.counts?.[String(d)]||0);const old=oldCash.find(x=>Number(x.denomination)===Number(d));if(qty>0){save('finance_weekday_cash_counts',{id:old?.id||uuid(),collection_id:entry.id,denomination:d,quantity:qty});}else if(old)remove('finance_weekday_cash_counts',old.id);});
+      DENOM_ITEMS.forEach(({d,coin})=>{const qty=Number(entry.counts?.[dkey(d,coin)]||0);const old=oldCash.find(x=>Number(x.denomination)===Number(d) && (d<1 || !!x.is_coin===coin));if(qty>0){save('finance_weekday_cash_counts',{id:old?.id||uuid(),collection_id:entry.id,denomination:d,is_coin:coin,quantity:qty});}else if(old)remove('finance_weekday_cash_counts',old.id);});
       const oldMomo=weekdayMomoRows.find(x=>x.collection_id===entry.id); const amount=Number(entry.momo||0);
       if(amount>0){save('finance_weekday_momo',{id:oldMomo?.id||uuid(),collection_id:entry.id,amount:Number(amount.toFixed(2)),provider:entry.provider||'',reference:entry.reference||''});}
       else if(oldMomo) remove('finance_weekday_momo',oldMomo.id);
@@ -3025,11 +3066,11 @@ function FinanceCenterScreen() {
       <div className="weekday-day-display"><label>Day</label><div>{entry.collection_date?new Date(`${entry.collection_date}T00:00:00`).toLocaleDateString(undefined,{weekday:'long'}): '—'}</div></div>
       <div><label>Notes / program</label><input value={entry.notes||''} onChange={e=>updateWeekday(entry.id,{notes:e.target.value})} placeholder="e.g. Tuesday service / special program"/></div>
     </div>
-    <div className="finance-denom-grid weekday-denom-grid">{DENOMS.map(d=><div className="finance-denom weekday-denom" key={d}>
-      <div className="finance-denom-name">GH₵ {d.toFixed(d<1?2:0)}</div>
-      <input className="finance-qty" aria-label={`Weekday collection GH₵ ${d} quantity`} type="number" min="0" step="1" value={entry.counts?.[String(d)]||''} onChange={e=>setWeekdayQty(entry.id,d,e.target.value)} placeholder="0" />
-      <div className="finance-denom-amount weekday-amount">{money(d*Number(entry.counts?.[String(d)]||0))}</div>
-    </div>)}</div>
+    {[['Notes',NOTE_ITEMS],['Coins',COIN_ITEMS]].flatMap(([grp,items])=>[<div className="finance-denom-group" key={grp+'-h'}>{grp}</div>,<div className="finance-denom-grid weekday-denom-grid" key={grp}>{items.map(it=>{const k=dkey(it.d,it.coin);return <div className="finance-denom weekday-denom" key={k}>
+      <div className="finance-denom-name">{denomLabel(it.d,it.coin)}</div>
+      <input className="finance-qty" aria-label={`Weekday collection ${denomLabel(it.d,it.coin)} quantity`} type="number" min="0" step="1" value={entry.counts?.[k]||''} onChange={e=>setWeekdayQty(entry.id,k,e.target.value)} placeholder="0" />
+      <div className="finance-denom-amount weekday-amount">{money(it.d*Number(entry.counts?.[k]||0))}</div>
+    </div>;})}</div>])}
     <div className="finance-cash-total"><span>Cash total</span><b>{money(weekdayCashTotal(entry))}</b></div>
     <div className="finance-momo-grid"><div><label>MoMo amount</label><input className="finance-entry finance-momo-input" type="number" min="0" step="0.01" value={entry.momo||''} onChange={e=>updateWeekday(entry.id,{momo:e.target.value})} placeholder="0.00"/></div><div><label>Provider</label><input className="finance-entry" value={entry.provider||''} onChange={e=>updateWeekday(entry.id,{provider:e.target.value})} placeholder="MTN / Telecel / AT"/></div><div><label>Reference</label><input className="finance-entry" value={entry.reference||''} onChange={e=>updateWeekday(entry.id,{reference:e.target.value})} placeholder="Optional"/></div></div>
     <button type="button" className="weekday-remove" onClick={()=>removeWeekdayCollection(entry.id)}>Remove this collection</button>
@@ -3044,11 +3085,11 @@ function FinanceCenterScreen() {
       <fieldset disabled={!canPrepareFinance || (!!report && !['Draft','Reopened','Returned'].includes(report.status))} style={{border:0,padding:0,margin:0,minWidth:0}}><div className="panel finance-header-panel"><div className="formgrid finance-header-grid"><div><label>Checked by</label><input value={checkedBy} onChange={e=>setCheckedBy(e.target.value)} /></div><div><label>Approval recorded by Finance Reviewer</label><input value={approvedBy} onChange={e=>setApprovedBy(e.target.value)} readOnly={!canPrepareFinance} /></div><div><label>Notes</label><input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Optional notes" /></div></div></div>
       <div className="finance-offering-grid">{STANDARD_CATS.map((cat,catIndex)=><div className={`finance-offering-card finance-offering-${catIndex%4}`} key={cat}>
         <div className="finance-offering-head"><div><h2>{cat}</h2><span>Enter cash quantities below</span></div><strong>{money(categoryTotal(cat))}</strong></div>
-        <div className="finance-denom-grid">{DENOMS.map(d=><div className="finance-denom" key={d}>
-      <div className="finance-denom-name">GH₵ {d.toFixed(d<1?2:0)}</div>
-      <input className="finance-qty" aria-label={`${cat} GH₵ ${d} quantity`} type="number" min="0" step="1" value={counts[`${cat}|${d}`]||''} onChange={e=>setQty(cat,d,e.target.value)} placeholder="0" />
-          <div className="finance-denom-amount">{money(d*Number(counts[`${cat}|${d}`]||0))}</div>
-        </div>)}</div>
+        {[['Notes',NOTE_ITEMS],['Coins',COIN_ITEMS]].flatMap(([grp,items])=>[<div className="finance-denom-group" key={grp+'-h'}>{grp}</div>,<div className="finance-denom-grid" key={grp}>{items.map(it=>{const k=dkey(it.d,it.coin);return <div className="finance-denom" key={k}>
+      <div className="finance-denom-name">{denomLabel(it.d,it.coin)}</div>
+      <input className="finance-qty" aria-label={`${offeringLabel(cat)} ${denomLabel(it.d,it.coin)} quantity`} type="number" min="0" step="1" value={counts[`${cat}|${k}`]||''} onChange={e=>setQty(cat,k,e.target.value)} placeholder="0" />
+          <div className="finance-denom-amount">{money(it.d*Number(counts[`${cat}|${k}`]||0))}</div>
+        </div>;})}</div>])}
         <div className="finance-cash-total"><span>Cash total</span><b>{money(cashTotal(cat))}</b></div>
         <div className="finance-momo-grid"><div><label>MoMo amount</label><input className="finance-entry finance-momo-input" type="number" min="0" step="0.01" value={momo[cat]||''} onChange={e=>setMomoValue(cat,e.target.value)} placeholder="0.00" /></div><div><label>Provider</label><input className="finance-entry" value={provider[cat]||''} onChange={e=>setProvider(x=>({...x,[cat]:e.target.value}))} placeholder="MTN / Telecel / AT" /></div><div><label>Reference</label><input className="finance-entry" value={refs[cat]||''} onChange={e=>setRefs(x=>({...x,[cat]:e.target.value}))} placeholder="Optional" /></div></div>
       </div>)}</div>
